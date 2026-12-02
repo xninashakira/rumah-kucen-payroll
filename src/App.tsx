@@ -124,30 +124,33 @@ function rm(n: number) {
   return `RM ${n.toLocaleString("en-MY")}`;
 }
 
-function getFridayOptions(existing: string[] = [], editing: string | null = null) {
-  const out: string[] = [];
-  const now = new Date();
-  const start = new Date(now);
-  start.setDate(now.getDate() - 28);
-  while (start.getDay() !== 5) start.setDate(start.getDate() + 1);
-  const end = new Date(now);
-  end.setDate(now.getDate() + 84);
-  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 7)) {
-    const s = d.toISOString().slice(0, 10);
-    if (!existing.includes(s) || s === editing) out.push(s);
-  }
-  return out;
+// A Friday can be logged in any year, as long as it isn't already on the list.
+// The only fixed rule is that it has to be a Friday.
+function makeFridayRule(existing: string[] = [], editing: string | null = null) {
+  const taken = new Set(existing);
+  return (iso: string) => {
+    const d = new Date(iso + "T00:00:00");
+    if (d.getDay() !== 5) return false;
+    return !taken.has(iso) || iso === editing;
+  };
 }
 
-function getDeepCleanMonthOptions(existing: string[] = [], editing: string | null = null) {
-  const out: string[] = [];
+// Likewise any month, in any year, that doesn't already have a deep clean.
+function makeMonthRule(existing: string[] = [], editing: string | null = null) {
+  const taken = new Set(existing);
+  return (ym: string) => !taken.has(ym) || ym === editing;
+}
+
+// First free month from this one onward, for the Add deep clean default.
+function nextFreeMonth(existing: string[] = []) {
+  const taken = new Set(existing);
   const now = new Date();
-  for (let i = 0; i <= 3; i++) {
+  for (let i = 0; i < 36; i++) {
     const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
     const s = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    if (!existing.includes(s) || s === editing) out.push(s);
+    if (!taken.has(s)) return s;
   }
-  return out;
+  return currentMonth();
 }
 
 // ── Shared style objects ──────────────────────────────────────────────────────
@@ -447,45 +450,67 @@ function Choices({ options, value, onChange, colorFor }: {
 }
 
 // ── Month selector ────────────────────────────────────────────────────────────
+// Step the year, then pick a month: works for any year, forwards or back.
 function MonthRow({ value, onChange }: { value: string; onChange: (m: string) => void }) {
-  const months: string[] = [];
-  const now = new Date();
-  for (let i = -5; i <= 1; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
-    months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-  }
+  const [year, setYear] = useState(() => {
+    const y = parseInt(value.slice(0, 4), 10);
+    return isNaN(y) ? new Date().getFullYear() : y;
+  });
   const wrap = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLButtonElement>(null);
 
-  // The chosen month is usually the latest, i.e. off the right edge on a phone.
+  // Follow the chosen month if it's changed from elsewhere (e.g. saving a payment).
   useEffect(() => {
-    const w = wrap.current, a = active.current;
-    if (!w || !a) return;
-    w.scrollLeft = a.offsetLeft - w.clientWidth / 2 + a.clientWidth / 2;
+    const y = parseInt(value.slice(0, 4), 10);
+    if (!isNaN(y)) setYear(y);
   }, [value]);
 
+  // The chosen month is often off the right edge on a phone.
+  useEffect(() => {
+    const w = wrap.current, a = active.current;
+    if (!w) return;
+    w.scrollLeft = a ? a.offsetLeft - w.clientWidth / 2 + a.clientWidth / 2 : 0;
+  }, [value, year]);
+
+  const stepBtn: React.CSSProperties = {
+    background: c.card, border: "none", width: 30, height: 30, borderRadius: "50%",
+    cursor: "pointer", fontSize: 16, lineHeight: 1, color: c.ink,
+    boxShadow: "0 1px 6px rgba(46,11,61,0.07)",
+  };
+
   return (
-    <div ref={wrap} className="noscroll" style={{ display: "flex", gap: 8, overflowX: "auto", padding: "2px 0" }}>
-      {months.map((m) => {
-        const on = value === m;
-        return (
-          <button
-            key={m}
-            ref={on ? active : undefined}
-            onClick={() => onChange(m)}
-            style={{
-              border: "none", borderRadius: 999, padding: "9px 16px",
-              background: on ? c.plum : c.card,
-              color: on ? "#fff" : c.body,
-              fontSize: 13.5, fontWeight: on ? 700 : 600,
-              whiteSpace: "nowrap", cursor: "pointer", flexShrink: 0,
-              boxShadow: on ? "0 4px 12px rgba(46,11,61,0.22)" : "0 1px 6px rgba(46,11,61,0.05)",
-            }}
-          >
-            {fmtMonth(m)}
-          </button>
-        );
-      })}
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+        <button onClick={() => setYear((y) => y - 1)} style={stepBtn} aria-label="Previous year">‹</button>
+        <span style={{ fontSize: 15, fontWeight: 800, color: c.ink, minWidth: 46, textAlign: "center", ...num }}>
+          {year}
+        </span>
+        <button onClick={() => setYear((y) => y + 1)} style={stepBtn} aria-label="Next year">›</button>
+      </div>
+
+      <div ref={wrap} className="noscroll" style={{ display: "flex", gap: 8, overflowX: "auto", padding: "2px 0" }}>
+        {M_SHORT.map((label, i) => {
+          const m = `${year}-${String(i + 1).padStart(2, "0")}`;
+          const on = value === m;
+          return (
+            <button
+              key={m}
+              ref={on ? active : undefined}
+              onClick={() => onChange(m)}
+              style={{
+                border: "none", borderRadius: 999, padding: "9px 16px",
+                background: on ? c.plum : c.card,
+                color: on ? "#fff" : c.body,
+                fontSize: 13.5, fontWeight: on ? 700 : 600,
+                whiteSpace: "nowrap", cursor: "pointer", flexShrink: 0,
+                boxShadow: on ? "0 4px 12px rgba(46,11,61,0.22)" : "0 1px 6px rgba(46,11,61,0.05)",
+              }}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -520,12 +545,14 @@ function Segmented<T extends string>({ options, value, onChange }: {
 }
 
 // ── Calendar picker ───────────────────────────────────────────────────────────
-function CalendarPicker({ value, onChange, allowedDates, monthMode = false, allowedMonths }: {
+// allowDate / allowMonth are rules rather than fixed lists, so the picker isn't
+// capped to a window and the year arrows reach any year.
+function CalendarPicker({ value, onChange, allowDate, monthMode = false, allowMonth }: {
   value: string;
   onChange: (v: string) => void;
-  allowedDates?: string[];
+  allowDate?: (iso: string) => boolean;
   monthMode?: boolean;
-  allowedMonths?: string[];
+  allowMonth?: (ym: string) => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -589,7 +616,7 @@ function CalendarPicker({ value, onChange, allowedDates, monthMode = false, allo
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 6 }}>
               {M_SHORT.map((m, i) => {
                 const key = `${nav.year}-${String(i + 1).padStart(2, "0")}`;
-                const allowed = allowedMonths ? allowedMonths.includes(key) : true;
+                const allowed = allowMonth ? allowMonth(key) : true;
                 const on = value === key;
                 return (
                   <button
@@ -651,7 +678,7 @@ function CalendarPicker({ value, onChange, allowedDates, monthMode = false, allo
             {cells.map((day, idx) => {
               if (!day) return <div key={idx} />;
               const ds = `${nav.year}-${String(nav.month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-              const allowed = allowedDates ? allowedDates.includes(ds) : true;
+              const allowed = allowDate ? allowDate(ds) : true;
               const on = value === ds;
               const isToday = ds === todayStr;
               return (
@@ -1250,8 +1277,7 @@ function CleaningPage({ isAdmin, openAddRef }: {
 
   const openDeepAdd = useCallback(() => {
     setEditDeep(null);
-    const opts = getDeepCleanMonthOptions(deeps.map((d) => d.for_month));
-    setDeepMonth(opts[0] || currentMonth());
+    setDeepMonth(nextFreeMonth(deeps.map((d) => d.for_month)));
     setDeepPaid(false);
     setDeepPartial(false);
     setDeepPaidDate(today());
@@ -1347,8 +1373,8 @@ function CleaningPage({ isAdmin, openAddRef }: {
     }
   }
 
-  const fridayOptions = getFridayOptions(vacuums.map((v) => v.friday_date), editVac?.friday_date || null);
-  const deepMonthOptions = getDeepCleanMonthOptions(deeps.map((d) => d.for_month), editDeep?.for_month || null);
+  const allowFriday = makeFridayRule(vacuums.map((v) => v.friday_date), editVac?.friday_date || null);
+  const allowDeepMonth = makeMonthRule(deeps.map((d) => d.for_month), editDeep?.for_month || null);
 
   const partSum = (list: { remark: string }[]) =>
     list.reduce((s, x) => s + (isNaN(Number(x.remark)) ? 0 : Number(x.remark)), 0);
@@ -1503,7 +1529,7 @@ function CleaningPage({ isAdmin, openAddRef }: {
       {showVac && (
         <Sheet title={editVac ? "Edit vacuum" : "Add vacuum"} onClose={() => setShowVac(false)}>
           <Field label="Friday">
-            <CalendarPicker value={vacDate} onChange={setVacDate} allowedDates={fridayOptions} />
+            <CalendarPicker value={vacDate} onChange={setVacDate} allowDate={allowFriday} />
           </Field>
           <PaymentStatusFields
             paid={vacPaid} onPaid={setVacPaid}
@@ -1522,7 +1548,7 @@ function CleaningPage({ isAdmin, openAddRef }: {
       {showDeep && (
         <Sheet title={editDeep ? "Edit deep clean" : "Add deep clean"} onClose={() => setShowDeep(false)}>
           <Field label="Month">
-            <CalendarPicker value={deepMonth} onChange={setDeepMonth} monthMode allowedMonths={deepMonthOptions} />
+            <CalendarPicker value={deepMonth} onChange={setDeepMonth} monthMode allowMonth={allowDeepMonth} />
           </Field>
           <PaymentStatusFields
             paid={deepPaid} onPaid={setDeepPaid}
